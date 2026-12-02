@@ -1,0 +1,177 @@
+name: Knowledge Catalog OKF Sync
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+  # Optional dedicated read-only SA for pull_request dry-run validation; falls
+  # back to GCP_SERVICE_ACCOUNT when a single SA is used. For strict branch
+  # isolation, bind GCP_SERVICE_ACCOUNT's WIF condition to
+  # assertion.ref == 'refs/heads/main' and use GCP_PR_SERVICE_ACCOUNT on PRs.
+  GCP_PR_SERVICE_ACCOUNT: ${{ vars.GCP_PR_SERVICE_ACCOUNT || vars.GCP_SERVICE_ACCOUNT }}
+  GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_LOCATION: ${{ vars.GCP_LOCATION }}
+  OKF_SUBPATH: ${{ vars.OKF_SUBPATH || '.' }}
+  KCMD_VERSION: ${{ vars.KCMD_VERSION || '0.2.5' }}
+jobs:
+  validate-pr:
+    name: Validate OKF Bundle (Dry Run)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout PR Branch
+        uses: actions/checkout@v4
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_PR_SERVICE_ACCOUNT }}
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate OKF Bundle via kcmd dry-run
+        run: |
+          set -euo pipefail
+          if ! [[ "${KCMD_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: KCMD_VERSION '${KCMD_VERSION}' must be an exact semver string." >&2
+            exit 1
+          fi
+          KCMD_DIR="${RUNNER_TEMP:-/tmp}/kcmd-cli"
+          mkdir -p "${KCMD_DIR}"
+          npm install --prefix "${KCMD_DIR}" --no-save --userconfig=/dev/null --ignore-scripts "@google-cloud/kcmd@${KCMD_VERSION}"
+          KCMD_BIN="${KCMD_DIR}/node_modules/.bin/kcmd"
+          SUBPATH="${OKF_SUBPATH}"
+          while IFS= read -r -d '' manifest; do
+            ws_dir="$(dirname "${manifest}")"
+            scope_line="$(awk '
+              /^scope:[[:space:]]*$/ { in_list=1; next }
+              in_list && /^[[:space:]]*-[[:space:]]*/ {
+                sub(/^[[:space:]]*-[[:space:]]*/, "");
+                sub(/[[:space:]]*#.*$/, "");
+                gsub(/["\x27\r]/, "");
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "");
+                if (length($0) > 0) { print $0; exit }
+              }
+              in_list && /^[^[:space:]]/ { in_list=0 }
+              /^scope:[[:space:]]*[^[:space:]#]/ {
+                sub(/^scope:[[:space:]]*/, "");
+                sub(/[[:space:]]*#.*$/, "");
+                gsub(/["\x27\r]/, "");
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "");
+                if (length($0) > 0) { print $0; exit }
+              }
+            ' "${manifest}")"
+            IFS='.' read -r scope_type scope_proj scope_loc _rest <<< "${scope_line}"
+            if [ -n "${GCP_PROJECT_ID}" ] && [ -n "${scope_proj:-}" ] && [ "${GCP_PROJECT_ID}" != "${scope_proj}" ]; then
+              echo "Error: GCP_PROJECT_ID '${GCP_PROJECT_ID}' does not match manifest scope project '${scope_proj}' in ${manifest}." >&2
+              exit 1
+            fi
+            resolved_proj="${GCP_PROJECT_ID:-${scope_proj:-}}"
+            if [ -n "${resolved_proj}" ]; then
+              export CLOUDSDK_CORE_PROJECT="${resolved_proj}"
+            else
+              unset CLOUDSDK_CORE_PROJECT
+            fi
+            case "${scope_type:-}" in
+              entryGroup|kb|glossary|semantic-model)
+                default_loc="${scope_loc:-global}"
+                ;;
+              *)
+                default_loc="global"
+                ;;
+            esac
+            export CLOUDSDK_COMPUTE_REGION="${GCP_LOCATION:-${default_loc}}"
+            echo "Validating OKF workspace in ${ws_dir} (project=${CLOUDSDK_CORE_PROJECT:-<gcloud-default>}, region=${CLOUDSDK_COMPUTE_REGION})..."
+            (cd "${ws_dir}" && "${KCMD_BIN}" push --dry-run)
+          done < <(find "${SUBPATH}" -name "catalog.yaml" -print0)
+  publish-to-kc:
+    name: Publish Merged OKF Bundle to Knowledge Catalog
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: kc-production
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: kc-sync-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Push OKF Bundle to Knowledge Catalog
+        run: |
+          set -euo pipefail
+          if ! [[ "${KCMD_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: KCMD_VERSION '${KCMD_VERSION}' must be an exact semver string." >&2
+            exit 1
+          fi
+          KCMD_DIR="${RUNNER_TEMP:-/tmp}/kcmd-cli"
+          mkdir -p "${KCMD_DIR}"
+          npm install --prefix "${KCMD_DIR}" --no-save --userconfig=/dev/null --ignore-scripts "@google-cloud/kcmd@${KCMD_VERSION}"
+          KCMD_BIN="${KCMD_DIR}/node_modules/.bin/kcmd"
+          SUBPATH="${OKF_SUBPATH}"
+          while IFS= read -r -d '' manifest; do
+            ws_dir="$(dirname "${manifest}")"
+            scope_line="$(awk '
+              /^scope:[[:space:]]*$/ { in_list=1; next }
+              in_list && /^[[:space:]]*-[[:space:]]*/ {
+                sub(/^[[:space:]]*-[[:space:]]*/, "");
+                sub(/[[:space:]]*#.*$/, "");
+                gsub(/["\x27\r]/, "");
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "");
+                if (length($0) > 0) { print $0; exit }
+              }
+              in_list && /^[^[:space:]]/ { in_list=0 }
+              /^scope:[[:space:]]*[^[:space:]#]/ {
+                sub(/^scope:[[:space:]]*/, "");
+                sub(/[[:space:]]*#.*$/, "");
+                gsub(/["\x27\r]/, "");
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "");
+                if (length($0) > 0) { print $0; exit }
+              }
+            ' "${manifest}")"
+            IFS='.' read -r scope_type scope_proj scope_loc _rest <<< "${scope_line}"
+            if [ -n "${GCP_PROJECT_ID}" ] && [ -n "${scope_proj:-}" ] && [ "${GCP_PROJECT_ID}" != "${scope_proj}" ]; then
+              echo "Error: GCP_PROJECT_ID '${GCP_PROJECT_ID}' does not match manifest scope project '${scope_proj}' in ${manifest}." >&2
+              exit 1
+            fi
+            resolved_proj="${GCP_PROJECT_ID:-${scope_proj:-}}"
+            if [ -n "${resolved_proj}" ]; then
+              export CLOUDSDK_CORE_PROJECT="${resolved_proj}"
+            else
+              unset CLOUDSDK_CORE_PROJECT
+            fi
+            case "${scope_type:-}" in
+              entryGroup|kb|glossary|semantic-model)
+                default_loc="${scope_loc:-global}"
+                ;;
+              *)
+                default_loc="global"
+                ;;
+            esac
+            export CLOUDSDK_COMPUTE_REGION="${GCP_LOCATION:-${default_loc}}"
+            echo "Pushing OKF workspace in ${ws_dir} to Knowledge Catalog (project=${CLOUDSDK_CORE_PROJECT:-<gcloud-default>}, region=${CLOUDSDK_COMPUTE_REGION})..."
+            (cd "${ws_dir}" && "${KCMD_BIN}" push)
+          done < <(find "${SUBPATH}" -name "catalog.yaml" -print0)

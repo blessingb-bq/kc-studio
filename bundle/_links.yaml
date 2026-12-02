@@ -1,0 +1,62 @@
+links:
+  - type: reference
+    source: assets/bigquery/blessingb/thelook/orders
+    target: "projects/blessingb/locations/us/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/blessingb/datasets/thelook/tables/orders"
+
+  - type: reference
+    source: assets/bigquery/blessingb/thelook/order_items
+    target: "projects/blessingb/locations/us/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/blessingb/datasets/thelook/tables/order_items"
+
+  - type: reference
+    source: assets/bigquery/blessingb/thelook/products
+    target: "projects/blessingb/locations/us/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/blessingb/datasets/thelook/tables/products"
+
+  - type: related
+    entries:
+      - assets/bigquery/blessingb/thelook/order_items
+      - assets/bigquery/blessingb/thelook/orders
+
+  - type: related
+    entries:
+      - assets/bigquery/blessingb/thelook/order_items
+      - assets/bigquery/blessingb/thelook/products
+
+  - type: related
+    entries:
+      - documents/revenue
+      - assets/bigquery/blessingb/thelook/order_items
+
+  - type: related
+    entries:
+      - documents/revenue
+      - assets/bigquery/blessingb/thelook/products
+
+  - type: related
+    entries:
+      - documents/order-status-lifecycle
+      - assets/bigquery/blessingb/thelook/orders
+
+  - type: related
+    entries:
+      - documents/order-status-lifecycle
+      - assets/bigquery/blessingb/thelook/order_items
+
+  - type: related
+    entries:
+      - query-context/templates/revenue-by-department-and-year
+      - assets/bigquery/blessingb/thelook/order_items
+
+  - type: related
+    entries:
+      - query-context/templates/revenue-by-department-and-year
+      - assets/bigquery/blessingb/thelook/products
+
+  - type: related
+    entries:
+      - query-context/templates/revenue-by-department-and-year
+      - "projects/blessingb/locations/us/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/blessingb/datasets/thelook/tables/order_items"
+
+  - type: related
+    entries:
+      - query-context/templates/revenue-by-department-and-year
+      - "projects/blessingb/locations/us/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/blessingb/datasets/thelook/tables/products"
